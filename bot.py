@@ -1,8 +1,11 @@
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
+import asyncio
 import feedparser
 import requests
 import os
+import re
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -38,8 +41,8 @@ def get_forex_news():
 async def forexnews(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("💱 Fetching latest forex news...\n")
 
-    news = get_forex_news()
-    summary = summarize(news, mode="forex")
+    news = await asyncio.to_thread(get_forex_news)
+    summary = await asyncio.to_thread(summarize, news, mode="forex")
 
     summary = summary.replace("**", "")
     summary = clean_format(summary)
@@ -84,8 +87,8 @@ def summarize(text, mode="crypto"):
 async def cryptonews(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("📡 Fetching latest crypto news...\n")
 
-    news = get_crypto_news()
-    summary = summarize(news)
+    news = await asyncio.to_thread(get_crypto_news)
+    summary = await asyncio.to_thread(summarize, news)
 
     #CLEAN OUTPUT
     summary = summary.replace("**", "")
@@ -96,7 +99,7 @@ async def cryptonews(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def bullish(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("📈 Finding bullish signals...\n")
 
-    news = get_crypto_news()
+    news = await asyncio.to_thread(get_crypto_news)
     
     prompt = f"""
 From this news, extract only BULLISH signals.
@@ -109,7 +112,7 @@ Format:
 News:
 {news}
 """
-    result = summarize(prompt, mode="crypto")
+    result = await asyncio.to_thread(summarize, prompt, mode="crypto")
     result = result.replace("**", "")
     result = clean_format(result)
 
@@ -119,7 +122,7 @@ News:
 async def bearish(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("📉 Finding bearish signals...\n")
 
-    news = get_crypto_news()
+    news = await asyncio.to_thread(get_crypto_news)
     
     prompt = f"""
 From this news, extract only BEARISH signals.
@@ -131,7 +134,7 @@ Format:
 News:
 {news}
 """
-    result = summarize(prompt, mode="crypto")
+    result = await asyncio.to_thread(summarize, prompt, mode="crypto")
     result = result.replace("**", "")
     result = clean_format(result)
 
@@ -141,7 +144,7 @@ News:
 async def btc(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🪙 Analyzing Bitcoin...\n")
 
-    news = get_crypto_news()
+    news = await asyncio.to_thread(get_crypto_news)
 
     prompt = f"""
 Analyze Bitcoin (BTC) based on this news.
@@ -154,7 +157,7 @@ Format:
 News:
 {news}
 """
-    result = summarize(prompt, mode="crypto")
+    result = await asyncio.to_thread(summarize, prompt, mode="crypto")
     result = result.replace("**", "")
     result = clean_format(result)
 
@@ -164,7 +167,7 @@ News:
 async def gold(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("🥇 Analyzing Gold (XAUUSD)...\n")
 
-    news = get_forex_news()
+    news = await asyncio.to_thread(get_forex_news)
 
     prompt = f"""
 Analyze Gold (XAUUSD) based on this news.
@@ -177,7 +180,7 @@ Format:
 News:
 {news}
 """
-    result = summarize(prompt, mode="forex")
+    result = await asyncio.to_thread(summarize, prompt, mode="forex")
     result = result.replace("**", "")
     result = clean_format(result)
 
@@ -257,16 +260,61 @@ def clean_format(text):
     return text.strip()
 
 
-#TART BOT
-app = ApplicationBuilder().token(TELEGRAM_TOKEN).build()
-app.add_handler(CommandHandler("cryptonews", cryptonews))
-app.add_handler(CommandHandler("forexnews", forexnews))
-app.add_handler(CommandHandler("bullish", bullish))
-app.add_handler(CommandHandler("bearish", bearish))
-app.add_handler(CommandHandler("btc", btc))
-app.add_handler(CommandHandler("gold", gold))
-app.add_handler(CommandHandler("start", start))
-app.add_handler(CommandHandler("help", help_command))
+def build_application():
+    app = ApplicationBuilder().token(TELEGRAM_TOKEN).build()
+    app.add_handler(CommandHandler("cryptonews", cryptonews))
+    app.add_handler(CommandHandler("forexnews", forexnews))
+    app.add_handler(CommandHandler("bullish", bullish))
+    app.add_handler(CommandHandler("bearish", bearish))
+    app.add_handler(CommandHandler("btc", btc))
+    app.add_handler(CommandHandler("gold", gold))
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    return app
 
-print("Bot is running... 🚀")
-app.run_polling()
+
+def main():
+    for name, value in (("TELEGRAM_TOKEN", TELEGRAM_TOKEN), ("JUNE_API_KEY", JUNE_API_KEY)):
+        if not value or not value.strip():
+            raise ValueError(f"Missing {name}. Set it in .env or Render Environment.")
+
+    public_url = (os.getenv("WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL", "")).strip().rstrip("/")
+    if os.getenv("RENDER_SERVICE_TYPE") == "web" and not public_url:
+        raise ValueError("Set WEBHOOK_URL to this service's public HTTPS URL.")
+
+    if public_url:
+        parsed_url = urlsplit(public_url)
+        if (
+            parsed_url.scheme != "https"
+            or not parsed_url.hostname
+            or parsed_url.path
+            or parsed_url.query
+            or parsed_url.fragment
+            or parsed_url.username
+            or parsed_url.password
+        ):
+            raise ValueError("WEBHOOK_URL must be an HTTPS base URL, without a path or credentials.")
+        secret = os.getenv("WEBHOOK_SECRET", "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
+            raise ValueError("Set WEBHOOK_SECRET to 1-256 letters, digits, underscores, or hyphens.")
+        port = int(os.getenv("PORT", "10000"))
+        if not 1 <= port <= 65535:
+            raise ValueError("PORT must be between 1 and 65535.")
+
+        app = build_application()
+        print("Starting ChainCast in webhook mode...", flush=True)
+        app.run_webhook(
+            listen="0.0.0.0",
+            port=port,
+            url_path="telegram",
+            webhook_url=f"{public_url}/telegram",
+            secret_token=secret,
+        )
+    else:
+        app = build_application()
+        print("Starting ChainCast in local polling mode...", flush=True)
+        app.run_polling()
+
+
+if __name__ == "__main__":
+    main()
